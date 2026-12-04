@@ -211,6 +211,19 @@ def a1_case(chunks, want):
     return f
 
 
+def a1_lcd_noise():
+    lcd = b"\xfe\x80T36.0C H45% OK  \xfe\xc0SPD 35% BAT N/A "
+    link = lab.MotorLink.__new__(lab.MotorLink)
+    link.ser, link.rx, link.status = FakeSerial(*([lcd] * 2000)), "", ""
+    for _ in range(2000):
+        link.read_status()
+    assert len(link.rx) <= 1000, f"받은 글자가 {len(link.rx)}개 쌓임 (LCD 출력은 줄바꿈이 없어 계속 쌓일 수 있음)"
+    link.ser = FakeSerial(b"\nTEMP=30.0C\r\n")
+    for _ in range(2):
+        got = link.read_status()
+    assert got == "TEMP=30.0C", f"그 뒤 상태 줄 {got!r}"
+
+
 if hasattr(lab.MotorLink, "read_status"):
     print("\n추가 1  MotorLink.read_status()")
     check("한 줄 받기", a1_case([b"TEMP=36.0C STATE=NORMAL\r\n"], "TEMP=36.0C STATE=NORMAL"))
@@ -218,6 +231,7 @@ if hasattr(lab.MotorLink, "read_status"):
     check("여러 줄이면 마지막 상태", a1_case([b"TEMP=36.0C\r\nTEMP=41.0C\r\n"], "TEMP=41.0C"))
     check("다른 줄 무시", a1_case([b"READY\r\nTEMP=36.0C\r\nPONG\r\n"], "TEMP=36.0C"))
     check("깨진 글자가 와도 오류 없음", a1_case([b"\xff\xfe\r\nTEMP=36.0C\r\n"], "TEMP=36.0C"))
+    check("LCD 글자(줄바꿈 없음)가 계속 와도 쌓이지 않음", a1_lcd_noise)
 else:
     print("\n추가 1  건너뜀 (read_status 없음)")
 

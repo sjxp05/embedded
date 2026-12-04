@@ -44,9 +44,9 @@ import numpy as np
 # 끄려면 그 줄 앞에 # 를 붙여 주석 처리 (아두이노 쪽 기능은 motor_serial.ino 맨 위에서)
 FEATURES = [
     "three_points",  # [추가 2] 3개 지점에서 선 찾기 (끄면 가운데 1지점만)
-    # "crosswalk",  # [추가 2] 횡단보도에서 CROSSWALK_STOP_SEC 동안 정지
+    "crosswalk",  # [추가 2] 횡단보도에서 CROSSWALK_STOP_SEC 동안 정지
     "pid",  # [추가 3] PID 제어 (끄면 기존 PD: pd_steer)
-    # "arduino_status",  # [추가 1] 아두이노가 보낸 온도 · 속도 · 배터리를 웹 화면에 표시
+    "arduino_status",  # [추가 1] 아두이노가 보낸 온도 · 속도 · 배터리를 웹 화면에 표시
 ]
 ALL_FEATURES = ("three_points", "crosswalk", "pid", "arduino_status")
 
@@ -365,6 +365,8 @@ class MotorLink:
         if n:
             self.rx += self.ser.read(n).decode(errors="ignore")
             *lines, self.rx = self.rx.split("\n")
+            # LCD로 가는 글자(줄바꿈 없음)도 같은 선으로 들어오므로 끝없이 쌓이지 않게 자름
+            self.rx = self.rx[-200:]
             for line in lines:
                 if line.startswith("TEMP="):
                     self.status = line.strip()

@@ -5,19 +5,20 @@
  * 추가 배선
  *   DHT    VCC → 5V,  GND → GND,  DATA → D2   (인터럽트를 쓰므로 D2. 라이브러리 설치는 필요 없음)
  *   배터리  (+) ─ R1 ─┬─ R2 ─ GND,  ┬ → A0     (선택. 저항 없이 직접 연결하면 보드가 망가짐)
- *   LCD    시리얼 16x2 (SerLCD 방식)  VCC → 5V,  GND → GND,  LCD의 RX → D4,  LCD의 TX는 연결 안 함
- *          D1(TX)에 연결하지 말 것: D1은 Pi와 통신하는 USB 시리얼과 같은 선이라 글자가 섞이고 속도도 하나뿐
+ *   LCD    시리얼 16x2 (SerLCD 방식, 115200)  VCC → 5V,  GND → GND,  LCD의 RX → D1(TX),  LCD의 TX는 연결 안 함
+ *          D1은 Pi와 통신하는 USB 시리얼과 같은 선이라, 아두이노가 보내는 글자는 LCD와 Pi가 함께 받음
+ *          → 상태 출력(USE_STATUS_PRINT)은 LCD에 깨진 글자로 보이므로 LCD와 함께 켤 수 없음
  */
 
 // ================= 기능 켜기 / 끄기 =================
 // 끄려면 그 줄 앞에 // 를 붙여 주석 처리
 #define USE_TEMP_SLOWDOWN    // [추가 1] 온도가 TEMP_LIMIT_C를 넘으면 감속
-#define USE_STATUS_PRINT     // [추가 1] 온도 · 습도 · 속도 · 배터리를 시리얼로 출력
+// #define USE_STATUS_PRINT  // [추가 1] 온도 · 습도 · 속도 · 배터리를 시리얼로 출력 (USE_LCD와 함께 켤 수 없음)
 // #define USE_BATTERY       // [추가 1] 배터리 잔량 측정 (분압 회로를 A0에 연결한 뒤 켜기)
 #define USE_LCD              // [추가 1] 시리얼 16x2 LCD에 온도 · 습도 · 속도 · 배터리 표시
 
-#ifdef USE_LCD
-#include <SoftwareSerial.h>    // 아두이노 기본 포함 (설치 필요 없음)
+#if defined(USE_LCD) && defined(USE_STATUS_PRINT)
+#error "USE_LCD와 USE_STATUS_PRINT는 같은 TX(D1)를 써서 함께 켤 수 없음. 하나를 // 로 끄기"
 #endif
 
 // ================= 설정 (온도 · 배터리) =================
@@ -40,15 +41,11 @@ const float BATTERY_FULL_V = 8.4;              // 100% 전압 (예: 리튬이온
 const float BATTERY_EMPTY_V = 6.4;             // 0% 전압
 
 const unsigned long LCD_INTERVAL_MS = 500;     // LCD 화면을 새로 그리는 간격
-const int LCD_TX_PIN = 4;                      // LCD의 RX에 연결하는 핀
-const int LCD_UNUSED_RX_PIN = 12;              // SoftwareSerial에 넣어야 하는 받기 핀 (실제로는 안 씀)
-const long LCD_BAUD = 9600;                    // LCD 통신 속도 (SerLCD 기본 9600)
 const unsigned long LCD_START_MS = 1000;       // 켜진 뒤 LCD 첫 화면(로고)이 지나갈 때까지 기다리는 시간
-const uint8_t LCD_BYTES_PER_GAP = 4;           // Pi 명령 한 줄을 받을 때마다 LCD로 보낼 글자 수 (약 4ms)
-const unsigned long LCD_QUIET_MS = 100;        // 이 시간 동안 Pi가 아무것도 안 보내면 쉬지 않고 보냄
+const long SERIAL_BAUD = 115200;               // Pi와 LCD가 같은 선을 쓰므로 둘 다 이 속도 (cv_lab.py도 115200)
 
-const int L_IA = 3,  L_IB = 11;   // 왼쪽 바퀴  (L9110S A-IA, A-IB)
-const int R_IA = 9,  R_IB = 10;   // 오른쪽 바퀴 (L9110S B-IA, B-IB)
+const int L_IA = 9,  L_IB = 10;   // 왼쪽 바퀴  (L9110S A-IA, A-IB)
+const int R_IA = 3,  R_IB = 11;   // 오른쪽 바퀴 (L9110S B-IA, B-IB)
 
 const unsigned long TIMEOUT_MS = 500;   // 명령이 끊기면 정지할 시간
 const int MIN_PWM = 125;                // 이보다 작으면 모터가 돌지 않음
@@ -62,8 +59,6 @@ const int RIGHT_DIR = 1;
 char buf[32];
 int len = 0;
 unsigned long lastCmd = 0;
-unsigned long lastRx = 0;              // Pi에서 마지막으로 글자를 받은 시각
-uint8_t lcdQuota = 0;                  // 명령 한 줄을 받은 뒤 LCD로 보내도 되는 글자 수
 uint8_t dhtStep = 0;                   // DHT 읽기 단계: 0 대기, 1 시작 신호, 2 응답 받는 중
 bool stopped = true;
 
@@ -248,51 +243,23 @@ void printStatus() {
 }
 
 // ---------------------------------------------------------------------
-// [추가 1] 시리얼 16x2 LCD (SerLCD 방식: 0xFE 다음 바이트가 LCD 명령, 0x80 + 위치 = 커서 이동)
+// [추가 1] 시리얼 16x2 LCD (D1, SerLCD 방식: 0xFE 다음 바이트가 LCD 명령, 0x80 + 위치 = 커서 이동)
 //   화면  T36.0C H45% OK      ← 온도 · 습도 · 상태 (과열 감속 중이면 SLOW)
 //         SPD 35% BAT 78%     ← 속도(명령 크기) · 배터리 (측정을 끄면 BAT N/A)
-//
-//   SoftwareSerial은 한 글자(9600에서 약 1ms)를 보내는 동안 인터럽트를 막는다.
-//   그 사이에 Pi의 모터 명령이 들어오면 글자를 잃으므로,
-//   명령 한 줄을 다 받은 직후(다음 명령까지 비는 시간)에 LCD_BYTES_PER_GAP 글자씩만 보낸다.
+//   하드웨어 시리얼이라 보내는 동안에도 Pi 명령을 놓치지 않음.
+//   READY · PONG 같은 다른 출력이 화면에 섞여도 매번 줄 전체(16칸)를 다시 써서 곧 지워짐
 // ---------------------------------------------------------------------
 #ifdef USE_LCD
-SoftwareSerial lcdSerial(LCD_UNUSED_RX_PIN, LCD_TX_PIN);
-uint8_t lcdQueue[18];                  // 보낼 줄: 0xFE, 커서 위치, 글자 16개
-uint8_t lcdQueueLen = 0, lcdQueuePos = 0;
-
-void lcdBegin() {
-  lcdSerial.begin(LCD_BAUD);
-  lcdSerial.stopListening();           // 받기는 안 함 (받기 핀 인터럽트 끄기)
+void lcdLine(uint8_t row, const char *text) {
+  Serial.write((uint8_t)0xFE);
+  Serial.write((uint8_t)(0x80 | (row ? 0x40 : 0x00)));
+  for (uint8_t i = 0; i < 16; i++) Serial.write((uint8_t)(*text ? *text++ : ' '));
 }
 
-// 한 줄을 보낼 차례로 넣기
-void lcdQueueLine(uint8_t row, const char *text) {
-  lcdQueue[0] = 0xFE;
-  lcdQueue[1] = 0x80 | (row ? 0x40 : 0x00);
-  for (uint8_t i = 0; i < 16; i++) lcdQueue[2 + i] = *text ? *text++ : ' ';
-  lcdQueueLen = sizeof(lcdQueue);
-  lcdQueuePos = 0;
-}
-
-// 보내도 안전할 때 한 글자씩
-void lcdPump() {
-  if (lcdQueuePos >= lcdQueueLen) return;
-  bool quiet = millis() - lastRx > LCD_QUIET_MS;         // Pi 없이 PC로 시험하는 중
-  if (len > 0 || Serial.available() > 0) return;         // 명령이 들어오는 중
-  if (dhtStep == 2) return;                              // DHT 응답을 받는 중 (신호를 놓치지 않게)
-  bool gap = lcdQuota > 0 && millis() - lastRx < 10;     // 명령 한 줄을 받은 직후 10ms 안
-  if (!quiet && !gap) return;
-  lcdSerial.write(lcdQueue[lcdQueuePos++]);
-  if (lcdQuota > 0) lcdQuota--;
-}
-
-// 한 줄씩 번갈아 새로 그림
+// 한 줄씩 번갈아 새로 그림 (한 번에 18바이트, 115200에서 약 1.6ms)
 void updateLcd() {
   static unsigned long last = 0;
   static uint8_t row = 0;
-  lcdPump();
-  if (lcdQueuePos < lcdQueueLen) return;                 // 아직 보내는 중
   if (millis() < LCD_START_MS || millis() - last < LCD_INTERVAL_MS / 2) return;
   last = millis();
 
@@ -317,7 +284,7 @@ void updateLcd() {
 #endif
   }
   line[16] = '\0';
-  lcdQueueLine(row, line);
+  lcdLine(row, line);
   row ^= 1;
 }
 #endif
@@ -341,22 +308,17 @@ void setup() {
   int pins[] = {L_IA, L_IB, R_IA, R_IB};
   for (int i = 0; i < 4; i++) pinMode(pins[i], OUTPUT);
   drive(0, 0);
-  Serial.begin(115200);
-#ifdef USE_LCD
-  lcdBegin();
-#endif
+  Serial.begin(SERIAL_BAUD);
   Serial.println("READY");
 }
 
 void loop() {
   while (Serial.available() > 0) {
     char c = Serial.read();
-    lastRx = millis();
     if (c == '\n') {
       buf[len] = '\0';
       handleLine(buf);
       len = 0;
-      lcdQuota = LCD_BYTES_PER_GAP;    // 다음 명령까지 비는 시간에 LCD로 조금 보냄
     } else if (c != '\r' && len < (int)sizeof(buf) - 1) {
       buf[len++] = c;
     }
