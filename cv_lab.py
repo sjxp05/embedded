@@ -91,9 +91,13 @@ RECORD_FPS = 10
 # 선을 LOST_STOP 프레임 연속으로 놓치면 제자리에서 한쪽으로 천천히 돌며 선을 찾고,
 # 한 바퀴(360도)를 다 돌아도 못 찾으면 멈춤. 각도 센서가 없으므로 시간으로 한 바퀴를 셈
 SEARCH_SPIN = True  # False면 기존처럼 바로 정지
-SEARCH_SPEED = 0.2  # 회전 세기 (0 ~ 1). 아두이노가 MIN_PWM 이상으로 바꿔 주므로 작아도 돎
+SEARCH_SPEED = (
+    0.2  # 회전 세기 (0 ~ 1). 아두이노가 MIN_PWM 이상으로 바꿔 주므로 작아도 돎
+)
 SEARCH_DIR = 1  # 1 = 오른쪽(시계 방향), -1 = 왼쪽(반시계 방향)
-SEARCH_360_SEC = 4.0  # SEARCH_SPEED로 한 바퀴 도는 데 걸리는 시간 (초). 직접 재서 맞출 것
+SEARCH_360_SEC = (
+    4.0  # SEARCH_SPEED로 한 바퀴 도는 데 걸리는 시간 (초). 직접 재서 맞출 것
+)
 
 # --- PID ---
 I_LIMIT = 0.3  # I가 조향에 더할 수 있는 최대값 (너무 쌓이지 않게)
@@ -529,7 +533,7 @@ def main():
                 elif crosswalk:
                     steer = 0.0  # 횡단보도 무늬만 보임 → 직진
             except NotImplementedError as e:
-                note = f"{e} 아직"
+                note = f"{e} 미구현"
                 y0 = int(frame.shape[0] * s["roi_top"])
             prev_t = now
             had_err = err is not None
@@ -574,7 +578,7 @@ def main():
                         n = st["frames"]
                     save_sample(DATA_DIR, n, frame, steer, s["speed"])
                 except NotImplementedError:
-                    note = "C5 아직"
+                    note = "C5 미구현"
             if not note:
                 if waiting:
                     note = f"CROSSWALK STOP {cw['until'] - now:.1f}s"
@@ -602,6 +606,10 @@ def main():
                     "lost": lost,
                     "frames": st["frames"],
                     "note": note,
+                    "auto": auto,  # Pi가 실제로 받은 출발 상태
+                    "beat_age": round(
+                        now - st["beat"], 2
+                    ),  # 웹 화면 신호가 온 지 몇 초
                 }
                 if on("arduino_status"):
                     st["info"]["status"] = status
@@ -675,7 +683,7 @@ PAGE = r"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
  $('go').onclick=()=>{auto=!auto;render()}; $('rec').onclick=()=>{rec=!rec;render()};
  document.onkeydown=e=>{if(e.key===' '){e.preventDefault();auto=!auto;render()} if(e.key==='r'||e.key==='R'){rec=!rec;render()}};
  setInterval(async()=>{try{const r=await(await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({auto,rec,s:S})})).json();
-   $('info').textContent=`${r.note||''}  ·  명령 ${r.cmd||'-'}  ·  저장 ${r.frames||0}장`;
+   $('info').textContent=`${r.note||''}  ·  명령 ${r.cmd||'-'}  ·  저장 ${r.frames||0}장  ·  Pi 출발 ${r.auto?'ON':'OFF'} (신호 ${r.beat_age}s 전)`;
    $('status').hidden=!('status' in r); $('status').textContent=r.status||'아두이노 상태 없음';}catch(e){}},100);
  render();
 </script></body></html>"""
