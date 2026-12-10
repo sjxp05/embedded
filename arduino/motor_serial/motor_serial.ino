@@ -26,7 +26,7 @@ const unsigned long TEMP_INTERVAL_MS = 100;    // 온도를 확인하는 간격 
 const unsigned long PRINT_INTERVAL_MS = 500;   // 시리얼 모니터에 출력하는 간격
 const float TEMP_LIMIT_C = 40.0;               // 기준 온도: 이보다 높으면 감속 (DHT11은 50도까지만 측정)
 const float TEMP_HYST_C = 2.0;                 // 기준보다 이만큼 식어야 원래 속도로 (감속 · 해제 반복 방지)
-const float HOT_SPEED_SCALE = 0.6;             // 과열 시 속도 배율 (0.6 = 60%)
+const float HOT_SPEED_SCALE = 0.4;             // 과열 시 속도 배율 (0.6 = 60%)
 
 const int DHT_PIN = 2;
 const int DHT_TYPE = 11;                       // 11 = DHT11, 22 = DHT22
