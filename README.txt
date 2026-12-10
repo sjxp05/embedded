@@ -16,7 +16,7 @@ OpenCV 선 따라가기 짝 프로그래밍 실습 (1차시)
      python3 -m venv --system-site-packages venv   (apt로 설치한 picamera2 · OpenCV를 venv에서도 씀)
      source venv/bin/activate                      (새 터미널마다)
      python3 -c "import cv2, numpy, flask, serial, picamera2; print('OK', cv2.__version__)"
-  3) 아두이노: arduino/motor_serial/motor_serial.ino 업로드 (PC의 아두이노 IDE에서, 115200 bps)
+  3) 아두이노: arduino/motor_serial/motor_serial.ino 업로드 (PC의 아두이노 IDE에서, 9600 bps)
      핀: 왼쪽 모터 D3 · D11, 오른쪽 모터 D9 · D10   (D5 · D6은 PWM 주파수가 달라 쓰지 않음)
      파일 위쪽에서 자기 차에 맞게:
        MIN_PWM      바퀴가 돌기 시작하는 PWM (예: 125)

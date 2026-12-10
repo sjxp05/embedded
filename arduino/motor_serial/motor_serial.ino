@@ -5,7 +5,7 @@
  * 추가 배선
  *   DHT    VCC → 5V,  GND → GND,  DATA → D2   (인터럽트를 쓰므로 D2. 라이브러리 설치는 필요 없음)
  *   배터리  (+) ─ R1 ─┬─ R2 ─ GND,  ┬ → A0     (선택. 저항 없이 직접 연결하면 보드가 망가짐)
- *   LCD    시리얼 16x2 (SerLCD 방식, 115200)  VCC → 5V,  GND → GND,  LCD의 RX → D1(TX),  LCD의 TX는 연결 안 함
+ *   LCD    시리얼 16x2 (SerLCD 방식, 9600 = LCD 기본값)  VCC → 5V,  GND → GND,  LCD의 RX → D1(TX),  LCD의 TX는 연결 안 함
  *          D1은 Pi와 통신하는 USB 시리얼과 같은 선이라, 아두이노가 보내는 글자는 LCD와 Pi가 함께 받음
  *          → 상태 출력(USE_STATUS_PRINT)은 LCD에 깨진 글자로 보이므로 LCD와 함께 켤 수 없음
  */
@@ -42,7 +42,7 @@ const float BATTERY_EMPTY_V = 6.4;             // 0% 전압
 
 const unsigned long LCD_INTERVAL_MS = 500;     // LCD 화면을 새로 그리는 간격
 const unsigned long LCD_START_MS = 1000;       // 켜진 뒤 LCD 첫 화면(로고)이 지나갈 때까지 기다리는 시간
-const long SERIAL_BAUD = 115200;               // Pi와 LCD가 같은 선을 쓰므로 둘 다 이 속도 (cv_lab.py도 115200)
+const long SERIAL_BAUD = 9600;                 // Pi와 LCD가 같은 선을 쓰므로 둘 다 이 속도 (LCD 기본 9600, cv_lab.py MotorLink도 9600)
 
 const int L_IA = 9,  L_IB = 10;   // 왼쪽 바퀴  (L9110S A-IA, A-IB)
 const int R_IA = 3,  R_IB = 11;   // 오른쪽 바퀴 (L9110S B-IA, B-IB)
@@ -256,7 +256,7 @@ void lcdLine(uint8_t row, const char *text) {
   for (uint8_t i = 0; i < 16; i++) Serial.write((uint8_t)(*text ? *text++ : ' '));
 }
 
-// 한 줄씩 번갈아 새로 그림 (한 번에 18바이트, 115200에서 약 1.6ms)
+// 한 줄씩 번갈아 새로 그림 (한 번에 18바이트, 9600에서 약 19ms)
 void updateLcd() {
   static unsigned long last = 0;
   static uint8_t row = 0;

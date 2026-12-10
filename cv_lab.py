@@ -376,7 +376,7 @@ def to_command(left, right):
 
 
 class MotorLink:
-    def __init__(self, port=None, baud=115200):
+    def __init__(self, port=None, baud=9600):  # 아두이노 SERIAL_BAUD와 같아야 함
         import serial  # sudo apt install python3-serial
 
         ports = sorted(glob.glob("/dev/ttyACM*")) + sorted(glob.glob("/dev/ttyUSB*"))
