@@ -78,14 +78,22 @@ SETTINGS = {  # 웹 화면 슬라이더로 바꾸는 값 (처음 값)
     "kp": 1.0,  # P: 벗어난 만큼 꺾기
     "ki": 0.1,  # I: 한쪽으로 계속 치우치는 것 보정 (0 = 끄기)
     "kd": 0.5,  # D: 좌우로 흔들리는 것 억제
-    "speed": 0.35,
+    "speed": 0.3,
 }
-SLOWDOWN = 0.4  # 꺾을 때 속도 줄이기: 실제 속도 = 속도 × (1 − SLOWDOWN × |조향|)
+SLOWDOWN = 0.5  # 꺾을 때 속도 줄이기: 실제 속도 = 속도 × (1 − SLOWDOWN × |조향|)
 LOST_STOP = (
-    6  # 선을 놓친 동안 이 프레임 수 전까지는 하던 조향 그대로 (HOLD, 녹화 안 함),
+    2  # 선을 놓친 동안 이 프레임 수 전까지는 하던 조향 그대로 (HOLD, 녹화 안 함),
 )
 # 이만큼 연속으로 못 찾으면 정지 (20fps에서 약 0.3초)
 RECORD_FPS = 10
+
+# --- 선 찾기 회전 ---
+# 선을 LOST_STOP 프레임 연속으로 놓치면 제자리에서 한쪽으로 천천히 돌며 선을 찾고,
+# 한 바퀴(360도)를 다 돌아도 못 찾으면 멈춤. 각도 센서가 없으므로 시간으로 한 바퀴를 셈
+SEARCH_SPIN = True  # False면 기존처럼 바로 정지
+SEARCH_SPEED = 0.2  # 회전 세기 (0 ~ 1). 아두이노가 MIN_PWM 이상으로 바꿔 주므로 작아도 돎
+SEARCH_DIR = 1  # 1 = 오른쪽(시계 방향), -1 = 왼쪽(반시계 방향)
+SEARCH_360_SEC = 4.0  # SEARCH_SPEED로 한 바퀴 도는 데 걸리는 시간 (초). 직접 재서 맞출 것
 
 # --- PID ---
 I_LIMIT = 0.3  # I가 조향에 더할 수 있는 최대값 (너무 쌓이지 않게)
@@ -94,7 +102,7 @@ D_FILTER_SEC = (
 )
 
 # --- 3개 지점 ---
-LOOK_OFFSETS = (-0.30, 0.0, 0.30)  # 슬라이더 look 기준 위치 (먼 곳, 가운데, 가까운 곳)
+LOOK_OFFSETS = (-0.25, 0.0, 0.25)  # 슬라이더 look 기준 위치 (먼 곳, 가운데, 가까운 곳)
 LOOK_WEIGHTS = (1.0, 2.0, 1.0)  # 조향을 정할 때 각 지점의 비중
 
 # --- 횡단보도 ---
@@ -288,6 +296,27 @@ def crosswalk_stop(cw, seen, now):
 
 
 # =====================================================================
+# 선 찾기 회전: 선을 계속 놓치면 제자리 회전, 한 바퀴 돌면 정지
+# =====================================================================
+def new_search_state():
+    return {"mode": "idle", "start": 0.0}
+
+
+def search_spin(sr, lost_line, now):
+    """선을 놓친 동안 제자리 회전 여부를 반환.
+    sr["mode"]:  idle (선 보는 중) → spin (회전하며 찾는 중) → done (한 바퀴 다 돎, 정지)
+    선을 다시 찾으면 idle로 돌아감"""
+    if not lost_line:
+        sr["mode"] = "idle"
+        return False
+    if sr["mode"] == "idle":
+        sr["mode"], sr["start"] = "spin", now
+    if sr["mode"] == "spin" and now - sr["start"] >= SEARCH_360_SEC:
+        sr["mode"] = "done"
+    return sr["mode"] == "spin"
+
+
+# =====================================================================
 # [추가 3] PID 제어: 오차 → 조향 (−1 ~ 1)
 #   P = kp × 오차
 #   I = ki × 오차를 시간에 따라 더한 값  (±I_LIMIT로 제한, accumulate가 True일 때만 쌓음)
@@ -473,6 +502,7 @@ def main():
         last_steer = None  # 마지막으로 선을 보고 계산한 조향
         had_err = False  # 바로 앞 프레임에서 선을 봤는지
         cw = new_crosswalk_state()
+        sr = new_search_state()
         pid, moving = new_pid_state(), False
         while True:
             frame = cam.capture_array("main")
@@ -511,13 +541,22 @@ def main():
                 steer, holding = last_steer, True  # 잠깐 놓침: 하던 조향 그대로
             if not auto:
                 cw = new_crosswalk_state()  # 정지 버튼을 누르면 처음부터
+                sr = new_search_state()
                 pid["i"] = 0.0
             waiting = auto and crosswalk_stop(cw, crosswalk, now)
             moving = (
                 auto and steer is not None and not waiting
-            )  # 계속 놓치면 steer가 None → 정지
+            )  # 계속 놓치면 steer가 None → 정지 (또는 회전하며 찾기)
+            spinning = (
+                SEARCH_SPIN
+                and auto
+                and not waiting
+                and search_spin(sr, steer is None, now)
+            )
             if moving:
                 left, right = mix(s["speed"] * (1 - SLOWDOWN * abs(steer)), steer)
+            elif spinning:
+                left, right = SEARCH_SPEED * SEARCH_DIR, -SEARCH_SPEED * SEARCH_DIR
             else:
                 left = right = 0.0
             cmd = to_command(left, right)
@@ -539,6 +578,11 @@ def main():
             if not note:
                 if waiting:
                     note = f"CROSSWALK STOP {cw['until'] - now:.1f}s"
+                elif spinning:
+                    deg = (now - sr["start"]) / SEARCH_360_SEC * 360
+                    note = f"SEARCH {deg:.0f}/360"
+                elif auto and sr["mode"] == "done":
+                    note = "SEARCH FAIL (360) - STOP"
                 elif holding:
                     note = f"HOLD {lost} steer {steer:+.2f}"
                 elif x is not None:
@@ -621,7 +665,7 @@ PAGE = r"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
 <div class="info" id="info">-</div>
 <div class="info" id="status">-</div>
 <div id="sliders"></div>
-<p style="color:#999;font-size:13px">창을 닫거나 연결이 끊기면 0.5초 안에 정지 · 선을 잠깐 놓치면 하던 대로(HOLD), 6프레임 연속 놓치면 정지</p>
+<p style="color:#999;font-size:13px">창을 닫거나 연결이 끊기면 0.5초 안에 정지 · 선을 잠깐 놓치면 하던 대로(HOLD), 계속 놓치면 제자리에서 돌며 찾기(SEARCH), 한 바퀴 돌아도 없으면 정지</p>
 <script>
  const S = __S__, R = {thresh:[0,255,5], roi_top:[0,0.8,0.05], look:[0.1,0.9,0.05], kp:[0,3,0.1], ki:[0,1,0.05], kd:[0,3,0.1], speed:[0.05,0.7,0.05]};
  let auto=false, rec=false; const $=id=>document.getElementById(id);
