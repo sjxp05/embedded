@@ -203,3 +203,6 @@ data/
 | `motor_serial.ino` | `HOT_SPEED_SCALE` | `0.4` | 과열 상태에서 모터 명령에 곱하는 배율 |
 | `motor_serial.ino` | `MIN_PWM` | `125` | 모터가 회전하기 위한 최소 PWM 보정값 |
 | `motor_serial.ino` | `RIGHT_BOOST` | `10` | 직진 시 오른쪽 모터 보정값 |
+
+## 7. 시연 영상
+http://youtube.com/shorts/BWLv21PcXYU?feature=share
