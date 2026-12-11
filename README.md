@@ -21,6 +21,16 @@
 
 ### 2.1 하드웨어 구성
 
+<p align="center">
+  <img src="images/top.jpg" width="30%">
+  <img src="images/back.jpg" width="30%">
+  <img src="images/front.jpg" width="30%">
+</p>
+<p align="center">
+  <img src="images/left.jpg" width="30%">
+  <img src="images/right.jpg" width="30%">
+</p>
+
 ```mermaid
 flowchart LR
     CAM[Pi Camera] -->|카메라 영상| PI[Raspberry Pi 5]
