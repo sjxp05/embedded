@@ -1,33 +1,16 @@
 #!/usr/bin/env python3
 """
-cv_lab.py - OpenCV 선 따라가기 짝 프로그래밍 실습
-
-할 일: [C1] ~ [C5] 함수의 TODO 작성 (둘이 함께, 분담은 자유)
-함수 하나를 끝낼 때마다  python3 check_cv.py  로 확인
-
 카메라 사진에서 검은 선을 찾아 조향을 계산하고, 실제로 차를 움직인다.
-텀 프로젝트의 OpenCV 자율주행과 자동 데이터 수집의 기초가 되는 함수들.
 
   [C1] make_mask()     위쪽 자르기 → 흑백 → 흐리게 → 이진화 (검은 선 → 흰색)
   [C2] find_line_x()   띠(가로 줄) 하나에서 선의 x 위치
   [C3] line_error()    선 위치 → 오차 -1 ~ 1
   [C4] pd_steer()      오차 → 조향 (PD 제어)
   [C5] save_sample()   사진 + labels.csv 한 줄 (학습 데이터)
-  [추가 1] 모터 온도 감속   motor_serial.ino의 checkMotorTemp() (여기서는 상태를 받아 웹 화면에 표시)
+  [추가 1] 모터 온도 감속       motor_serial.ino의 checkMotorTemp()에 구현
   [추가 2] find_line_points() 3개 지점에서 선 찾기,  crosswalk_stop() 횡단보도에서 멈췄다 가기
-  [추가 3] pid_steer()         PID 제어 (PD + I + D 잡음 거르기)
-  추가 기능은 아래 FEATURES 목록에서 켜고 끔
-  [제공] 카메라, 웹 화면, 모터(motor_lab의 mix, to_command, MotorLink), 주행 반복
-
-준비 (Pi 5, 한 번만) - 자세한 내용은 README.txt:
-  sudo apt install -y python3-venv python3-picamera2 python3-opencv python3-numpy python3-flask python3-serial
-  python3 -m venv --system-site-packages venv      # cv_lab 폴더에서
-  아두이노에는 arduino/motor_serial/motor_serial.ino 업로드 (MIN_PWM · RIGHT_BOOST는 자기 차에 맞게)
-
-실행 (Pi 5, 카메라 + 아두이노 USB + 모터 배터리):
-  source venv/bin/activate
-  python3 check_cv.py     # 먼저 카메라·모터 없이 C1 ~ C5 확인
-  python3 cv_lab.py       # http://<Pi IP>:8000  →  '출발'
+  [추가 3] pid_steer()        PID 제어 (PD + I + D 노이즈 제거)
+  추가 기능은 아래 FEATURES 목록에서 켜고 끌 수 있음
 """
 
 import csv
@@ -46,21 +29,8 @@ FEATURES = [
     "three_points",  # [추가 2] 3개 지점에서 선 찾기 (끄면 가운데 1지점만)
     "crosswalk",  # [추가 2] 횡단보도에서 CROSSWALK_STOP_SEC 동안 정지
     "pid",  # [추가 3] PID 제어 (끄면 기존 PD: pd_steer)
-    "arduino_status",  # [추가 1] 아두이노가 보낸 온도 · 속도 · 배터리를 웹 화면에 표시
+    # "arduino_status",  # [추가 1] 아두이노가 보낸 온도, 속도, 배터리를 웹 화면에 표시
 ]
-ALL_FEATURES = ("three_points", "crosswalk", "pid", "arduino_status")
-
-
-def check_features(names):
-    """오타로 기능이 조용히 꺼지지 않게, 모르는 이름이 있으면 바로 알림"""
-    unknown = [n for n in names if n not in ALL_FEATURES]
-    if unknown:
-        raise ValueError(
-            f"FEATURES에 모르는 이름 {unknown}. 쓸 수 있는 이름: {ALL_FEATURES}"
-        )
-
-
-check_features(FEATURES)
 
 
 def on(name):
@@ -76,28 +46,23 @@ SETTINGS = {  # 웹 화면 슬라이더로 바꾸는 값 (처음 값)
     "roi_top": 0.1,  # 위쪽에서 버리는 비율
     "look": 0.5,  # 살펴볼 띠 위치 (자른 영역 안, 0 = 위, 1 = 아래)
     "kp": 1.0,  # P: 벗어난 만큼 꺾기
-    "ki": 0.1,  # I: 한쪽으로 계속 치우치는 것 보정 (0 = 끄기)
-    "kd": 0.5,  # D: 좌우로 흔들리는 것 억제
+    "ki": 0.1,  # I: 누적 오차 보정 (0 = 끄기)
+    "kd": 0.5,  # D: 좌우로 흔들리는 현상 억제
     "speed": 0.4,
 }
 SLOWDOWN = 0.5  # 꺾을 때 속도 줄이기: 실제 속도 = 속도 × (1 − SLOWDOWN × |조향|)
-LOST_STOP = (
-    2  # 선을 놓친 동안 이 프레임 수 전까지는 하던 조향 그대로 (HOLD, 녹화 안 함),
-)
-# 이만큼 연속으로 못 찾으면 정지 (20fps에서 약 0.3초)
-RECORD_FPS = 10
+LOST_STOP = 2  # 선을 놓친 동안 이 프레임 수 전까지는 기존 조향 유지 (HOLD, 녹화 안 함)
+RECORD_FPS = 10  # 이 프레임 수만큼 연속으로 못 찾으면 정지 (20fps에서 약 0.3초)
 
 # --- 선 찾기 회전 ---
-# 선을 LOST_STOP 프레임 연속으로 놓치면 제자리에서 한쪽으로 천천히 돌며 선을 찾고,
-# 한 바퀴(360도)를 다 돌아도 못 찾으면 멈춤. 각도 센서가 없으므로 시간으로 한 바퀴를 셈
-SEARCH_SPIN = True  # False면 기존처럼 바로 정지
+# 선을 LOST_STOP 프레임 연속으로 놓치면 제자리에서 한쪽으로 천천히 돌며 선을 찾음
+# 한 바퀴(360도)를 다 돌아도 못 찾으면 멈춤
+SEARCH_SPIN = True  # False면 회전 탐색 기능 해제
 SEARCH_SPEED = (
     0.2  # 회전 세기 (0 ~ 1). 아두이노가 MIN_PWM 이상으로 바꿔 주므로 작아도 돎
 )
 SEARCH_DIR = 1  # 1 = 오른쪽(시계 방향), -1 = 왼쪽(반시계 방향)
-SEARCH_360_SEC = (
-    4.0  # SEARCH_SPEED로 한 바퀴 도는 데 걸리는 시간 (초). 직접 재서 맞출 것
-)
+SEARCH_360_SEC = 4.0  # SEARCH_SPEED로 한 바퀴 도는 데 걸리는 시간 (초)
 
 # --- PID ---
 I_LIMIT = 0.3  # I가 조향에 더할 수 있는 최대값 (너무 쌓이지 않게)
@@ -117,7 +82,7 @@ CROSSWALK_FRAMES = 3  # 이만큼 연속으로 보여야 정지 (잘못 본 한�
 CROSSWALK_CLEAR_SEC = (
     1.0  # 다시 출발한 뒤 무늬가 이 시간 동안 안 보여야 다음 횡단보도를 찾음
 )
-MIN_LINE_WIDTH = 3  # 이보다 좁은 것은 선으로 세지 않음 (픽셀)
+MIN_LINE_WIDTH = 3  # 이보다 좁으면 선으로 인식하지 않음
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(HERE, "data", time.strftime("%Y%m%d_%H%M%S") + "_lab")
@@ -154,7 +119,6 @@ def make_mask(bgr, roi_top, thresh):
 #   띠: mask에서 세로 위치 look(0 ~ 1)을 가운데로, 높이의 band 비율만큼
 #   띠 안에서 열(세로 줄)마다 흰 점 개수를 세고, 띠 높이의 1/4 이상인 열을 '선'으로 봄
 #   반환: 선인 열들의 x 평균 (float),  선이 없으면 None
-#   예: 띠 안 x = 194 ~ 206 이 흰색 → 200.0
 # =====================================================================
 def find_line_x(mask, look, band=0.16):
     height = mask.shape[0]
@@ -176,7 +140,6 @@ def find_line_x(mask, look, band=0.16):
 # =====================================================================
 # [C3] 선 위치 → 오차
 #   오차 = (선 x − 화면 중심) ÷ (화면 폭의 절반)
-#   예: 폭 320에서 x 160 → 0,  x 240 → +0.5 (선이 오른쪽),  x 0 → −1
 # =====================================================================
 def line_error(x, width):
     return (x - width / 2) / (width / 2)
@@ -184,10 +147,8 @@ def line_error(x, width):
 
 # =====================================================================
 # [C4] PD 제어: 오차 → 조향 (−1 ~ 1)
-#   변화 = (오차 − 이전 오차) ÷ dt × 0.1        (0.1초 동안의 변화, dt가 0 이하면 0)
+#   변화 = (오차 − 이전 오차) ÷ dt × 0.1 (0.1초 동안의 변화, dt가 0 이하면 0)
 #   조향 = kp × 오차 + kd × 변화,  −1 ~ 1로 자르기
-#   예: pd_steer(0.5, 0.5, 0.05, 1.0, 0.5) → 0.5
-#       pd_steer(0.5, 0.4, 0.1, 1.0, 0.5)  → 0.5 + 0.5 × 0.1 = 0.55
 # =====================================================================
 def pd_steer(error, prev_error, dt, kp, kd):
     change = (error - prev_error) / dt * 0.1 if dt > 0 else 0.0
@@ -251,7 +212,7 @@ def find_line_points(mask, look):
     선이 없거나 횡단보도 무늬인 지점은 x = None (조향에 쓰지 않음)"""
     points = []
     for offset in active_points()[0]:
-        pos = max(0.08, min(0.92, look + offset))  # 띠가 화면 밖으로 나가지 않게
+        pos = max(0.08, min(0.92, look + offset))  # 띠가 화면 밖으로 나가지 않게 함
         lines = count_lines(mask, pos)
         pattern = on("crosswalk") and lines >= CROSSWALK_MIN_LINES
         x = None if pattern else find_line_x(mask, pos)
@@ -308,7 +269,7 @@ def new_search_state():
 
 def search_spin(sr, lost_line, now):
     """선을 놓친 동안 제자리 회전 여부를 반환.
-    sr["mode"]:  idle (선 보는 중) → spin (회전하며 찾는 중) → done (한 바퀴 다 돎, 정지)
+    sr["mode"]:  idle (선 보는 중) → spin (회전하며 찾는 중) → done (한 바퀴 다 돌고 정지)
     선을 다시 찾으면 idle로 돌아감"""
     if not lost_line:
         sr["mode"] = "idle"
@@ -342,7 +303,7 @@ def pid_steer(pid, error, dt, kp, ki, kd, accumulate=True):
     if ki == 0:
         pid["i"] = 0.0
     pd = kp * error + kd * pid["d"]
-    # 조향이 이미 끝까지 꺾였으면 같은 방향으로는 더 쌓지 않는다.
+    # 조향이 이미 끝까지 꺾였으면 같은 방향으로는 더 증가시키지 않음
     saturated = abs(pd + pid["i"]) >= 1.0 and error * (pd + pid["i"]) > 0
     if accumulate and dt > 0 and not saturated:
         pid["i"] = max(-I_LIMIT, min(I_LIMIT, pid["i"] + ki * error * dt))
@@ -353,7 +314,7 @@ def pid_steer(pid, error, dt, kp, ki, kd, accumulate=True):
 def compute_steer(pid, error, dt, s, moving):
     """pid 기능이 켜져 있으면 pid_steer, 꺼져 있으면 기존 pd_steer"""
     if on("pid"):
-        # I는 차가 실제로 움직이던 동안만 쌓는다 (정지 중에 쌓이면 출발할 때 튐).
+        # I는 차가 실제로 움직이던 동안만 누적됨
         return pid_steer(pid, error, dt, s["kp"], s["ki"], s["kd"], accumulate=moving)
     steer = pd_steer(error, pid["prev"], dt, s["kp"], s["kd"])
     pid["prev"] = error
@@ -609,7 +570,7 @@ def main():
                     "auto": auto,  # Pi가 실제로 받은 출발 상태
                     "beat_age": round(
                         now - st["beat"], 2
-                    ),  # 웹 화면 신호가 온 지 몇 초
+                    ),  # 웹 화면 신호가 온 지 몇 초 경과했는지
                 }
                 if on("arduino_status"):
                     st["info"]["status"] = status

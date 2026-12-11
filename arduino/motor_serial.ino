@@ -1,37 +1,30 @@
 /*
  * motor_serial.ino - Raspberry Pi의 시리얼 명령으로 바퀴 2개 제어 (L9110S 모터 드라이버, cv_lab · linecar 공용)
- *   + 온습도 센서(DHT11 / DHT22)로 모터 온도를 재서 기준을 넘으면 감속, 상태를 시리얼 · LCD로 출력
+ *   + 온습도 센서(DHT11)로 모터 온도를 측정하여 기준을 넘으면 감속, 상태를 LCD로 출력
  *
  * 추가 배선
- *   DHT    VCC → 5V,  GND → GND,  DATA → D2   (인터럽트를 쓰므로 D2. 라이브러리 설치는 필요 없음)
- *   배터리  (+) ─ R1 ─┬─ R2 ─ GND,  ┬ → A0     (선택. 저항 없이 직접 연결하면 보드가 망가짐)
+ *   DHT    VCC → 5V,  GND → GND,  DATA → D2   (인터럽트를 사용하므로 D2)
+ *   배터리  (+) ─ R1 ─┬─ R2 ─ GND,  ┬ → A0
  *   LCD    시리얼 16x2 (SerLCD 방식, 9600 = LCD 기본값)  VCC → 5V,  GND → GND,  LCD의 RX → D1(TX),  LCD의 TX는 연결 안 함
- *          D1은 Pi와 통신하는 USB 시리얼과 같은 선이라, 아두이노가 보내는 글자는 LCD와 Pi가 함께 받음
- *          → 상태 출력(USE_STATUS_PRINT)은 LCD에 깨진 글자로 보이므로 LCD와 함께 켤 수 없음
+ *          D1은 Pi와 통신하는 USB 시리얼과 같은 선이므로 아두이노가 보내는 글자를 LCD와 Pi가 함께 받음
  */
 
 // ================= 기능 켜기 / 끄기 =================
 // 끄려면 그 줄 앞에 // 를 붙여 주석 처리
 #define USE_TEMP_SLOWDOWN    // [추가 1] 온도가 TEMP_LIMIT_C를 넘으면 감속
-// #define USE_STATUS_PRINT  // [추가 1] 온도 · 습도 · 속도 · 배터리를 시리얼로 출력 (USE_LCD와 함께 켤 수 없음)
-// #define USE_BATTERY       // [추가 1] 배터리 잔량 측정 (분압 회로를 A0에 연결한 뒤 켜기)
-#define USE_LCD              // [추가 1] 시리얼 16x2 LCD에 온도 · 습도 · 속도 · 배터리 표시
+// #define USE_BATTERY       // [추가 1] 배터리 잔량 측정 (A0에 분압 회로 연결 시 사용 가능)
+#define USE_LCD              // [추가 1] 시리얼 16x2 LCD에 온도, 습도, 속도, 배터리 표시
 
-#if defined(USE_LCD) && defined(USE_STATUS_PRINT)
-#error "USE_LCD와 USE_STATUS_PRINT는 같은 TX(D1)를 써서 함께 켤 수 없음. 하나를 // 로 끄기"
-#endif
-
-// ================= 설정 (온도 · 배터리) =================
+// ================= 설정 (온도, 배터리) =================
 const unsigned long TEMP_INTERVAL_MS = 100;    // 온도를 확인하는 간격 (100 = 0.1초)
 const unsigned long PRINT_INTERVAL_MS = 500;   // 시리얼 모니터에 출력하는 간격
-const float TEMP_LIMIT_C = 40.0;               // 기준 온도: 이보다 높으면 감속 (DHT11은 50도까지만 측정)
-const float TEMP_HYST_C = 2.0;                 // 기준보다 이만큼 식어야 원래 속도로 (감속 · 해제 반복 방지)
-const float HOT_SPEED_SCALE = 0.4;             // 과열 시 속도 배율 (0.6 = 60%)
+const float TEMP_LIMIT_C = 40.0;               // 기준 온도. 이보다 높으면 감속 (DHT11은 50도까지만 측정 가능)
+const float TEMP_HYST_C = 2.0;                 // 기준보다 이만큼 온도가 내려가야 원래 속도로 복귀 (감속 · 해제 반복 방지)
+const float HOT_SPEED_SCALE = 0.4;             // 과열 시 속도 배율 (0.4 = 40%)
 
 const int DHT_PIN = 2;
-const int DHT_TYPE = 11;                       // 11 = DHT11, 22 = DHT22
-// 센서가 새 값을 만드는 데 걸리는 최소 시간. 이보다 자주 읽으면 응답하지 않으므로 줄이지 말 것
-const unsigned long DHT_MIN_INTERVAL_MS = (DHT_TYPE == 22) ? 2000 : 1000;
+const int DHT_TYPE = 11;
+const unsigned long DHT_MIN_INTERVAL_MS = (DHT_TYPE == 22) ? 2000 : 1000; // 센서가 값을 새로 읽는 데 필요한 최소 시간
 const unsigned long DHT_LOST_MS = 5000;        // 이 시간 동안 못 읽으면 TEMP=ERR
 
 const int BATTERY_PIN = A0;                    // 분압 회로를 연결한 핀 (USE_BATTERY를 켰을 때만 사용)
@@ -47,11 +40,11 @@ const long SERIAL_BAUD = 9600;                 // Pi와 LCD가 같은 선을 쓰
 const int L_IA = 9,  L_IB = 10;   // 왼쪽 바퀴  (L9110S A-IA, A-IB)
 const int R_IA = 3,  R_IB = 11;   // 오른쪽 바퀴 (L9110S B-IA, B-IB)
 
-const unsigned long TIMEOUT_MS = 500;   // 명령이 끊기면 정지할 시간
-const int MIN_PWM = 125;                // 이보다 작으면 모터가 돌지 않음
+const unsigned long TIMEOUT_MS = 500;   // 명령이 끊겼을 때 정지할 시간
+const int MIN_PWM = 125;
 
 const int LEFT_BOOST = 0;
-const int RIGHT_BOOST = 10;             // 전진 시 오른쪽 모터 보정 (10부터 시작해 튜닝)
+const int RIGHT_BOOST = 10;
 
 const int LEFT_DIR = 1;
 const int RIGHT_DIR = 1;
@@ -63,7 +56,7 @@ uint8_t dhtStep = 0;                   // DHT 읽기 단계: 0 대기, 1 시작 
 bool stopped = true;
 
 int outLeft = 0, outRight = 0;         // 감속까지 반영한 현재 명령 (-255 ~ 255)
-bool overheated = false;               // true면 감속 중
+bool overheated = false;               // 과열 여부 (true면 감속)
 float tempC = 0, humidity = 0;
 bool dhtEverRead = false;
 unsigned long lastDhtOk = 0;
@@ -96,7 +89,8 @@ void setMotor(int ia, int ib, int speed, int boost) {
 }
 
 void drive(int left, int right) {
-  if (overheated) {                    // 좌우 비율(조향)은 그대로 두고 속도만 줄임
+  if (overheated) {  
+    // 과열 시 감속                  
     left = (int)(left * HOT_SPEED_SCALE);
     right = (int)(right * HOT_SPEED_SCALE);
   }
@@ -116,10 +110,7 @@ void rawForward(int pwm) {
   stopped = (pwm == 0);
 }
 
-// ---------------------------------------------------------------------
-// DHT 읽기: 기다리지 않고(delay 없이) 조금씩 진행.
-// 인터럽트를 막지 않으므로 읽는 중에도 Pi의 모터 명령을 놓치지 않음
-// ---------------------------------------------------------------------
+// DHT 신호 읽기
 void dhtEdge() {
   unsigned long now = micros();
   unsigned long gap = now - dhtLastEdge;
@@ -135,7 +126,7 @@ bool decodeDht() {
   for (uint8_t i = 0; i < 40; i++) {
     d[i / 8] = (d[i / 8] << 1) | (dhtGap[n - 40 + i] > 100 ? 1 : 0);
   }
-  if ((uint8_t)(d[0] + d[1] + d[2] + d[3]) != d[4]) return false;   // 체크섬
+  if ((uint8_t)(d[0] + d[1] + d[2] + d[3]) != d[4]) return false;   // checksum
   if (d[0] == 0 && d[1] == 0) return false;                         // 잡음만 들어온 경우
 
   if (DHT_TYPE == 22) {
@@ -179,8 +170,8 @@ bool tempValid() {
 }
 
 // ---------------------------------------------------------------------
-// [추가 1] 모터 온도 확인 → 기준 초과 시 감속 (실제 감속은 drive에서)
-//   센서를 못 읽는 동안에는 마지막 상태(정상 / 감속)를 유지
+// [추가 1] 모터 온도 확인, 기준 초과 시 감속
+//   온습도 센서 신호를 받지 못하는 동안에는 마지막 상태(정상 / 감속) 유지
 // ---------------------------------------------------------------------
 void checkMotorTemp() {
   static unsigned long last = 0;
@@ -195,7 +186,6 @@ void checkMotorTemp() {
   }
 }
 
-// SPEED는 실제 주행 속도가 아니라 모터에 준 명령의 크기 (엔코더가 없음)
 int speedPercent() {
   return (int)((abs(outLeft) + abs(outRight)) * 100L / 510);
 }
@@ -209,7 +199,6 @@ int batteryPercent(float v) {
   return (int)constrain(pct, 0, 100);
 }
 
-// 예: TEMP=36.0C HUM=45% SPEED=35% BATT=7.42V(51%) STATE=NORMAL
 void printStatus() {
   static unsigned long last = 0;
   if (millis() - last < PRINT_INTERVAL_MS) return;
@@ -244,10 +233,8 @@ void printStatus() {
 
 // ---------------------------------------------------------------------
 // [추가 1] 시리얼 16x2 LCD (D1, SerLCD 방식: 0xFE 다음 바이트가 LCD 명령, 0x80 + 위치 = 커서 이동)
-//   화면  T36.0C H45% OK      ← 온도 · 습도 · 상태 (과열 감속 중이면 SLOW)
-//         SPD 35% BAT 78%     ← 속도(명령 크기) · 배터리 (측정을 끄면 BAT N/A)
-//   하드웨어 시리얼이라 보내는 동안에도 Pi 명령을 놓치지 않음.
-//   READY · PONG 같은 다른 출력이 화면에 섞여도 매번 줄 전체(16칸)를 다시 써서 곧 지워짐
+//   예시 화면  T36.0C H45% OK      ← 온도 · 습도 · 상태 (과열 감속 중이면 SLOW)
+//             SPD 35% BAT 78%     ← 속도(명령 크기) · 배터리 (측정을 끄면 BAT N/A)
 // ---------------------------------------------------------------------
 #ifdef USE_LCD
 void lcdLine(uint8_t row, const char *text) {
@@ -256,7 +243,7 @@ void lcdLine(uint8_t row, const char *text) {
   for (uint8_t i = 0; i < 16; i++) Serial.write((uint8_t)(*text ? *text++ : ' '));
 }
 
-// 한 줄씩 번갈아 새로 그림 (한 번에 18바이트, 9600에서 약 19ms)
+// 한 줄씩 번갈아 새로 그림 (한 번에 18바이트, baud rate 9600에서 약 19ms)
 void updateLcd() {
   static unsigned long last = 0;
   static uint8_t row = 0;
@@ -272,7 +259,7 @@ void updateLcd() {
     } else {
       snprintf(line, sizeof(line), "TEMP ERR");
     }
-    // 상태는 오른쪽 끝(13번째 칸부터)에
+    // 상태는 오른쪽 끝(13번째 칸부터)에 표시
     int n = strlen(line);
     while (n < 12) line[n++] = ' ';
     snprintf(line + 12, sizeof(line) - 12, "%s", overheated ? "SLOW" : "OK");
@@ -296,7 +283,7 @@ void handleLine(char *line) {
     lastCmd = millis();
   } else if (sscanf(line, "P,%d", &pwm) == 1) {
     rawForward(pwm);
-    lastCmd = millis();                 // 0.5초 뒤 자동 정지
+    lastCmd = millis(); // 0.5초 뒤 자동 정지
     Serial.print("raw PWM ");
     Serial.println(pwm);
   } else if (strcmp(line, "PING") == 0) {
@@ -325,17 +312,14 @@ void loop() {
   }
 
   if (!stopped && millis() - lastCmd > TIMEOUT_MS) {
-    drive(0, 0);   // 명령이 끊김 → 자동 정지
+    drive(0, 0);   // 명령이 끊기면 자동 정지
   }
 
-#if defined(USE_TEMP_SLOWDOWN) || defined(USE_STATUS_PRINT) || defined(USE_LCD)
-  updateDht();         // 감속이나 출력 중 하나라도 켜져 있으면 센서를 읽음
+#if defined(USE_TEMP_SLOWDOWN) || defined(USE_LCD)
+  updateDht();  // 감속이나 출력 중 하나라도 켜져 있으면 센서를 읽음
 #endif
 #ifdef USE_TEMP_SLOWDOWN
   checkMotorTemp();
-#endif
-#ifdef USE_STATUS_PRINT
-  printStatus();
 #endif
 #ifdef USE_LCD
   updateLcd();
